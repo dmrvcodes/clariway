@@ -1,5 +1,6 @@
 export type AIServiceErrorCode =
   | "PROJECT_ACCESS_DENIED"
+  | "APPCHECK_TOKEN_INVALID"
   | "RATE_LIMITED"
   | "REQUEST_FAILED";
 
@@ -25,6 +26,14 @@ export const normalizeAIServiceError = (error: unknown): AIServiceError => {
   if (error instanceof AIServiceError) return error;
 
   const message = toErrorMessage(error);
+  if (/Firebase App Check token is invalid|invalid App Check token/iu.test(message)) {
+    return new AIServiceError(
+      "APPCHECK_TOKEN_INVALID",
+      "Firebase rejected this Chrome profile's App Check debug token. Register the current token for Clariway's Web app in Firebase Console > App Check > Apps, then reload the extension and retry.",
+      { cause: error },
+    );
+  }
+
   if (/free tier is not available for this project|project-unavailable/iu.test(message)) {
     return new AIServiceError(
       "PROJECT_ACCESS_DENIED",

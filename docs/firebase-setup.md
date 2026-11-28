@@ -21,8 +21,17 @@ Build the extension and load `dist` from `chrome://extensions`. Open the side
 panel's inspector (right-click the panel, **Inspect**), trigger
 **Test cloud AI**, and copy the App Check debug token Firebase logs there.
 
-In Firebase Console, go to **Build > App Check > Apps > Manage debug tokens**.
-Register that token. Rebuild/reload the extension and run the diagnostic again.
+In Firebase Console, go to **Build > App Check > Apps** and select the Web app
+whose app ID is configured in `src/firebase/app.ts`. Open **Manage debug
+tokens** for that app and register the token printed by this Chrome profile.
+The token is profile-specific; a token registered for another Chrome profile,
+app ID, or old extension setup does not validate this request. Reload the
+extension and run **Test cloud AI** again after registration.
+
+If the extension reports `Firebase App Check token is invalid`, it means this
+profile's current debug token is not accepted for the configured Firebase Web
+app. Re-check the app association and token entry before changing the reCAPTCHA
+site key. Do not paste the token into chat, source files, or Devpost.
 
 Keep the token local. It authorizes development traffic and must never be put in
 the repository, a demo video, or the Devpost submission.

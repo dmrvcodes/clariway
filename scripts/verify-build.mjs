@@ -462,6 +462,11 @@ const projectAccessError = normalizeAIServiceError(
 assert.ok(projectAccessError instanceof AIServiceError);
 assert.equal(projectAccessError.code, "PROJECT_ACCESS_DENIED");
 assert.match(projectAccessError.message, /hackathon quota access/);
+const appCheckError = normalizeAIServiceError(
+  new Error("[401] Firebase App Check token is invalid. (AI/fetch-error)"),
+);
+assert.equal(appCheckError.code, "APPCHECK_TOKEN_INVALID");
+assert.match(appCheckError.message, /register the current token/i);
 assert.equal(
   normalizeAIServiceError(new Error("[429] RESOURCE_EXHAUSTED")).code,
   "RATE_LIMITED",
