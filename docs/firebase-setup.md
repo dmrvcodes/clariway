@@ -17,6 +17,11 @@ setup. In the project root, create the ignored file `.env.local` with:
 
     VITE_APP_CHECK_DEBUG=true
 
+If you already registered a token for this Chrome profile, set that exact
+value as `VITE_APP_CHECK_DEBUG_TOKEN` in `.env.local`. This avoids generating a
+different profile token. Keep the value only in `.env.local`; never commit it.
+When this variable is set, it takes precedence over generated debug tokens.
+
 Build the extension and load `dist` from `chrome://extensions`. Open the side
 panel's inspector (right-click the panel, **Inspect**), trigger
 **Test cloud AI**, and copy the App Check debug token Firebase logs there.
