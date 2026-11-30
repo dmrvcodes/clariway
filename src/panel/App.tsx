@@ -12,12 +12,16 @@ export function App() {
         <span className="eyebrow">For people who use screen readers</span>
         <h1>Clariway</h1>
         <p>
-          Find images without alt text. Get a description on this device and review it before
-          it changes the page.
+          Find images missing descriptions. Clariway drafts alt text on this device and lets you
+          review every change before it reaches the page.
         </p>
       </header>
 
-      <section aria-labelledby="audit-title" aria-busy={state.isInspecting}>
+      <section
+        className="scan-section"
+        aria-labelledby="audit-title"
+        aria-busy={state.isInspecting}
+      >
         <h2 id="audit-title">Scan this page</h2>
         <p className="hint">
           Clariway checks the first 50 images locally. It does not send page content to the cloud
@@ -33,6 +37,10 @@ export function App() {
           </button>
         </div>
       </section>
+
+      <p className="status" role="status" aria-live="polite" aria-atomic="true">
+        {state.status}
+      </p>
 
       {state.context && (
         <ImageAuditResults
@@ -92,9 +100,6 @@ export function App() {
         </div>
       </details>
 
-      <p className="status" role="status" aria-live="polite" aria-atomic="true">
-        {state.status}
-      </p>
     </main>
   );
 }
