@@ -152,6 +152,10 @@ const handleRequest = async (request: ExtensionRequest): Promise<ExtensionRespon
     case "APPLY_IMAGE_ALT":
     case "RESTORE_IMAGE_ALT":
       return mutateImageAlt(request);
+    case "FOCUS_IMAGE": {
+      const tab = await getActiveWebTab();
+      return { ok: true, data: await sendContentRequest(tab.id, request) };
+    }
     case "APPLY_READING_PROFILE":
     case "RESET_READING_PROFILE":
       return mutateReadingProfile(request);

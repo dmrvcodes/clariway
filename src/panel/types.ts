@@ -18,6 +18,11 @@ export interface DescriptionEntry {
 
 export type DescriptionEntries = Record<ImageAuditItem["id"], DescriptionEntry>;
 
+/** Images the user kept on the device without a description. Holds no image data. */
+export type DeclinedImages = Record<ImageAuditItem["id"], true>;
+
+export type RowErrors = Record<ImageAuditItem["id"], string>;
+
 export interface RoutingActivity {
   onDeviceResults: number;
   approvedCloudSends: number;

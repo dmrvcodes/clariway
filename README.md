@@ -24,10 +24,10 @@ telemetry.
 | AI diagnostics | Explicit test buttons with a fixed test prompt | `ONLY_ON_DEVICE` / `ONLY_IN_CLOUD` |
 
 No feature uses an automatic fallback mode. When on-device AI is unavailable or
-fails, nothing is sent: the image card shows the exact crop and page text a
-cloud request would contain, and the user chooses **Send to cloud** or
-**Don't send**. On-device results also offer **Ask the cloud model instead**
-behind the same consent step. The cloud call accepts only a consent object
+fails, nothing is sent: the image row names every field a cloud request would
+contain, **Show exactly what's sent** reveals the exact crop and text, and the
+user chooses **Send this image** or **Keep on device**. On-device drafts also
+offer **Improve in cloud** behind the same consent step. The cloud call accepts only a consent object
 created by that click, which carries the approved payload. Every result shows
 the actual `inferenceSource` reported by Firebase.
 

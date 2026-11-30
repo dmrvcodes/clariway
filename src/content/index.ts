@@ -14,6 +14,12 @@ type ContentRequest =
       expectedSource: string;
     }
   | {
+      type: "FOCUS_IMAGE";
+      imageId: string;
+      expectedSource: string;
+      highlight: boolean;
+    }
+  | {
       type: "APPLY_READING_PROFILE";
       textScale: 100 | 125 | 150;
       highContrast: boolean;
@@ -42,6 +48,7 @@ type PageData = {
       alt: string;
       state: ImageState;
       nearbyText: string;
+      heading: string;
       isInteractive: boolean;
       width: number;
       height: number;
@@ -86,9 +93,24 @@ const imageLimit = 50;
 const mediaLimit = 20;
 const mainTextLimit = 6_000;
 const nearbyTextLimit = 500;
+const headingLimit = 120;
 const transcriptLimit = 6_000;
+const highlightDurationMs = 2_500;
+const imageLoadWaitMs = 1_500;
+// Node.DOCUMENT_POSITION_FOLLOWING, kept literal so the script has no Node global dependency.
+const documentPositionFollowing = 4;
+const headingSelector = "h1, h2, h3, h4, h5, h6, [role='heading']";
 const originalAlts = new WeakMap<HTMLImageElement, OriginalAlt>();
 const readingStyleId = "clariway-reading-profile";
+
+type SavedOutline = {
+  timer: number;
+  outline: string;
+  outlinePriority: string;
+  offset: string;
+  offsetPriority: string;
+};
+const highlightedImages = new Map<HTMLImageElement, SavedOutline>();
 
 const normalizeText = (value: string): string => value.replace(/\s+/g, " ").trim();
 
@@ -102,6 +124,16 @@ const getNearbyText = (image: HTMLImageElement): string => {
   const container = image.closest("figure, article, section, li, a") ?? image.parentElement;
   const caption = image.closest("figure")?.querySelector("figcaption")?.textContent ?? "";
   return truncate(normalizeText(caption || container?.textContent || ""), nearbyTextLimit);
+};
+
+/** The last heading that starts before the image in document order. */
+const getNearestHeading = (image: HTMLImageElement, headings: Element[]): string => {
+  let nearest: Element | null = null;
+  for (const heading of headings) {
+    if (!(heading.compareDocumentPosition(image) & documentPositionFollowing)) break;
+    nearest = heading;
+  }
+  return truncate(normalizeText(nearest?.textContent ?? ""), headingLimit);
 };
 
 const hasAccessibleInteractiveName = (element: Element): boolean => {
@@ -126,6 +158,7 @@ const hasAccessibleInteractiveName = (element: Element): boolean => {
 
 const auditImages = (): PageData["imageAudit"] => {
   const images = Array.from(document.querySelectorAll<HTMLImageElement>("img"));
+  const headings = Array.from(document.querySelectorAll(headingSelector));
   const items = images.slice(0, imageLimit).map((image, index) => {
     const hasAltAttribute = image.hasAttribute("alt");
     const alt = image.getAttribute("alt")?.trim() ?? "";
@@ -151,6 +184,7 @@ const auditImages = (): PageData["imageAudit"] => {
       alt,
       state,
       nearbyText: getNearbyText(image),
+      heading: getNearestHeading(image, headings),
       isInteractive,
       width: image.naturalWidth || image.width,
       height: image.naturalHeight || image.height,
@@ -371,6 +405,75 @@ const restoreImageAlt = (
   return getPageContext();
 };
 
+const restoreOutline = (image: HTMLImageElement, saved: SavedOutline): void => {
+  if (saved.outline) image.style.setProperty("outline", saved.outline, saved.outlinePriority);
+  else image.style.removeProperty("outline");
+  if (saved.offset) image.style.setProperty("outline-offset", saved.offset, saved.offsetPriority);
+  else image.style.removeProperty("outline-offset");
+};
+
+/** Temporarily outlines an image and restores its exact inline outline styles. */
+const highlightImage = (image: HTMLImageElement): void => {
+  const previous = highlightedImages.get(image);
+  if (previous) window.clearTimeout(previous.timer);
+
+  const saved: Omit<SavedOutline, "timer"> = previous ?? {
+    outline: image.style.getPropertyValue("outline"),
+    outlinePriority: image.style.getPropertyPriority("outline"),
+    offset: image.style.getPropertyValue("outline-offset"),
+    offsetPriority: image.style.getPropertyPriority("outline-offset"),
+  };
+  image.style.setProperty("outline", "4px solid #ffbf47", "important");
+  image.style.setProperty("outline-offset", "4px", "important");
+
+  const timer = window.setTimeout(() => {
+    restoreOutline(image, { ...saved, timer });
+    highlightedImages.delete(image);
+  }, highlightDurationMs);
+  highlightedImages.set(image, { ...saved, timer });
+};
+
+const waitForImage = (image: HTMLImageElement): Promise<void> =>
+  image.complete
+    ? Promise.resolve()
+    : new Promise((resolve) => {
+        const done = () => {
+          window.clearTimeout(timer);
+          image.removeEventListener("load", done);
+          image.removeEventListener("error", done);
+          resolve();
+        };
+        const timer = window.setTimeout(done, imageLoadWaitMs);
+        image.addEventListener("load", done);
+        image.addEventListener("error", done);
+      });
+
+// Hidden tabs do not run animation frames, so never wait longer than 100 ms.
+const nextFrame = (): Promise<void> =>
+  new Promise((resolve) => {
+    const timer = window.setTimeout(resolve, 100);
+    window.requestAnimationFrame(() => {
+      window.clearTimeout(timer);
+      resolve();
+    });
+  });
+
+/**
+ * Centers the image so it can be captured without asking the user to scroll,
+ * then returns fresh geometry. Lazy images get a short chance to load.
+ */
+const focusImage = async (
+  request: Extract<ContentRequest, { type: "FOCUS_IMAGE" }>,
+): Promise<ContentResponse> => {
+  const image = resolveImage(request.imageId, request.expectedSource);
+  image.scrollIntoView?.({ block: "center", inline: "center", behavior: "instant" });
+  await waitForImage(image);
+  await nextFrame();
+  await nextFrame();
+  if (request.highlight) highlightImage(image);
+  return getPageContext();
+};
+
 const applyReadingProfile = (profile: ReadingProfile): ReadingProfile => {
   if (![100, 125, 150].includes(profile.textScale)) {
     throw new Error("Unsupported text scale.");
@@ -417,6 +520,14 @@ chrome.runtime.onMessage.addListener(
         case "RESTORE_IMAGE_ALT":
           sendResponse(restoreImageAlt(request));
           return false;
+        case "FOCUS_IMAGE":
+          void focusImage(request).then(sendResponse, (error: unknown) =>
+            sendResponse({
+              ok: false,
+              error: error instanceof Error ? error.message : "Unable to show this image.",
+            }),
+          );
+          return true;
         case "APPLY_READING_PROFILE":
           sendResponse({ ok: true, data: applyReadingProfile(request) });
           return false;

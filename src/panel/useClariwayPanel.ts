@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ImageDescriptionInput } from "../core/alt-text";
 import {
   describeOnDeviceFirst,
@@ -25,14 +25,52 @@ import {
 import {
   describeImageInCloud,
   describeImageOnDevice,
+  getOnDeviceAvailability,
   prepareOnDeviceImageModel,
   runTextProbe,
   type InferencePreference,
+  type OnDeviceAvailability,
 } from "../firebase/ai";
 import { normalizeAIServiceError } from "../firebase/errors";
-import type { DescriptionEntries, RoutingActivity } from "./types";
+import type {
+  DeclinedImages,
+  DescriptionEntries,
+  RoutingActivity,
+  RowErrors,
+} from "./types";
 
 type ImageOutcome = "described" | "needs-consent";
+
+export type DeviceStatus = OnDeviceAvailability | "checking";
+
+/** Images described per click of the main button, to bound on-device time. */
+export const describeBatchSize = 5;
+
+// Chrome allows two captureVisibleTab calls per second.
+const captureSpacingMs = 600;
+
+export const imageNumber = (item: Pick<ImageAuditItem, "id">): number =>
+  Number(item.id.replace("image-", ""));
+
+/** Missing images that are rendered on the page and have no draft or decision yet. */
+export const describableImages = (
+  page: PageContext,
+  descriptions: DescriptionEntries,
+  declined: DeclinedImages,
+): ImageAuditItem[] =>
+  page.imageAudit.items.filter(
+    (item) =>
+      item.state === "missing" &&
+      !descriptions[item.id] &&
+      !declined[item.id] &&
+      item.rect.width >= 1 &&
+      item.rect.height >= 1,
+  );
+
+const errorText = (error: unknown, fallback: string): string =>
+  error instanceof Error && error.message ? error.message : fallback;
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 const sendExtensionRequest = async (
   request: ExtensionRequest,
@@ -84,22 +122,26 @@ const toDescriptionInput = (
 
 const summarizeBatch = (described: number, needsConsent: number, failed: number): string => {
   const parts = [`${described} described on this device`];
-  if (needsConsent > 0) parts.push(`${needsConsent} waiting for your cloud decision, nothing sent`);
-  if (failed > 0) parts.push(`${failed} failed`);
+  if (needsConsent > 0) parts.push(`${needsConsent} waiting for your OK, nothing sent`);
+  if (failed > 0) parts.push(`${failed} need attention, details are in their rows`);
   return `${parts.join("; ")}.`;
 };
 
 export function useClariwayPanel() {
   const [context, setContext] = useState<PageContext | null>(null);
-  const [status, setStatus] = useState("Ready to inspect a page.");
+  const [status, setStatus] = useState("Ready to scan this page.");
+  const [deviceStatus, setDeviceStatus] = useState<DeviceStatus>("checking");
   const [voices, setVoices] = useState<VoiceOption[]>([]);
   const [voiceName, setVoiceName] = useState("");
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isProbing, setIsProbing] = useState(false);
   const [isInspecting, setIsInspecting] = useState(false);
+  const [isUndoingAll, setIsUndoingAll] = useState(false);
   const [busyImageId, setBusyImageId] = useState<string | null>(null);
   const [isBatching, setIsBatching] = useState(false);
   const [descriptions, setDescriptions] = useState<DescriptionEntries>({});
+  const [declined, setDeclined] = useState<DeclinedImages>({});
+  const [rowErrors, setRowErrors] = useState<RowErrors>({});
   const [focusTargetId, setFocusTargetId] = useState<string | null>(null);
   const [readingProfile, setReadingProfile] = useState<ReadingProfile>({
     textScale: 100,
@@ -109,6 +151,7 @@ export function useClariwayPanel() {
     onDeviceResults: 0,
     approvedCloudSends: 0,
   });
+  const lastCaptureAt = useRef(0);
 
   useEffect(() => {
     void getEnglishVoices()
@@ -120,31 +163,99 @@ export function useClariwayPanel() {
   }, []);
 
   useEffect(() => {
+    void getOnDeviceAvailability().then(setDeviceStatus);
+  }, []);
+
+  useEffect(() => {
     if (!focusTargetId) return;
     document.getElementById(focusTargetId)?.focus();
     setFocusTargetId(null);
   }, [focusTargetId]);
 
+  const setRowError = (id: string, message: string) =>
+    setRowErrors((current) => ({ ...current, [id]: message }));
+
+  const clearRowError = (id: string) =>
+    setRowErrors((current) => {
+      if (!(id in current)) return current;
+      const { [id]: _removed, ...rest } = current;
+      return rest;
+    });
+
+  const clearDeclined = (id: string) =>
+    setDeclined((current) => {
+      if (!(id in current)) return current;
+      const { [id]: _removed, ...rest } = current;
+      return rest;
+    });
+
+  const onDownloadProgress = (progress: number) => {
+    setDeviceStatus("downloading");
+    setStatus(`Downloading Gemini Nano: ${Math.round(progress * 100)}%`);
+  };
+
+  const awaitDevice = async (
+    preparation: Promise<DevicePreparation>,
+  ): Promise<DevicePreparation> => {
+    const device = await preparation;
+    setDeviceStatus(device.deviceReady ? "available" : "unavailable");
+    return device;
+  };
+
   const inspectPage = async () => {
     setIsInspecting(true);
-    setStatus("Reading the current page");
+    setStatus("Scanning this page");
     try {
       const pageContext = await getActivePageContext();
       setContext(pageContext);
       setDescriptions({});
+      setDeclined({});
+      setRowErrors({});
       setRoutingActivity({ onDeviceResults: 0, approvedCloudSends: 0 });
-      setFocusTargetId("context-title");
+      setFocusTargetId("audit-summary");
       setStatus(
         pageContext.imageAudit.missing === 0
-          ? "Scan complete. No images without alt text were found in the audited set."
-          : `Scan complete. ${pageContext.imageAudit.missing} images need alt text review.`,
+          ? "Scan complete. Every checked image has a description."
+          : `Scan complete. ${pageContext.imageAudit.missing} of ${pageContext.imageAudit.audited} images have no description.`,
       );
     } catch (error: unknown) {
       setContext(null);
-      setStatus(error instanceof Error ? error.message : "Unable to read this page.");
+      setStatus(errorText(error, "Unable to read this page."));
     } finally {
       setIsInspecting(false);
     }
+  };
+
+  /** Centers the image in the tab, then returns fresh page geometry for it. */
+  const bringIntoView = async (
+    target: ImageAuditItem,
+    highlight: boolean,
+  ): Promise<{ page: PageContext; item: ImageAuditItem }> => {
+    const page = getPageContextFromResponse(
+      await sendExtensionRequest({
+        type: "FOCUS_IMAGE",
+        imageId: target.id,
+        expectedSource: target.source,
+        highlight,
+      }),
+    );
+    setContext(page);
+    const item = page.imageAudit.items.find(
+      (candidate) => candidate.id === target.id && candidate.source === target.source,
+    );
+    if (!item) throw new Error("The page changed. Scan it again.");
+    return { page, item };
+  };
+
+  const captureImage = async (target: ImageAuditItem) => {
+    const { page, item } = await bringIntoView(target, false);
+    if (!isVisible(item, page.viewport)) {
+      throw new Error("This image is not visible on the page, so it cannot be captured.");
+    }
+    const wait = captureSpacingMs - (Date.now() - lastCaptureAt.current);
+    if (wait > 0) await sleep(wait);
+    lastCaptureAt.current = Date.now();
+    return { page, item, screenshot: await captureVisibleTab() };
   };
 
   const describeOnDevice = async (
@@ -180,73 +291,65 @@ export function useClariwayPanel() {
 
   const describeOne = async (staleItem: ImageAuditItem) => {
     // Must start synchronously in the click handler for Chrome's user-activation requirement.
-    const preparation = prepareOnDeviceImageModel((progress) => {
-      setStatus(`Downloading local model: ${Math.round(progress * 100)}%`);
-    });
+    const preparation = prepareOnDeviceImageModel(onDownloadProgress);
+    const label = `Image ${imageNumber(staleItem)}`;
     setBusyImageId(staleItem.id);
-    setStatus("Refreshing page geometry and capturing the visible image");
+    clearRowError(staleItem.id);
+    clearDeclined(staleItem.id);
+    setStatus(`${label}: bringing it into view`);
 
     try {
-      const page = await getActivePageContext();
-      setContext(page);
-      const item = page.imageAudit.items.find(
-        (candidate) => candidate.id === staleItem.id && candidate.source === staleItem.source,
-      );
-      if (!item) throw new Error("The page changed. Audit it again.");
-      if (!isVisible(item, page.viewport)) {
-        throw new Error("Scroll the image into view, then try again.");
-      }
-
-      const screenshot = await captureVisibleTab();
-      const device = await preparation;
-      if (device.deviceReady) setStatus("Describing on this device");
+      const { page, item, screenshot } = await captureImage(staleItem);
+      const device = await awaitDevice(preparation);
+      if (device.deviceReady) setStatus(`${label}: describing on this device`);
       const outcome = await describeOnDevice(page, item, screenshot, device);
       setFocusTargetId(outcome === "described" ? `description-${item.id}` : `consent-${item.id}`);
       setStatus(
         outcome === "described"
-          ? "On-device description ready for review"
-          : "On-device AI could not describe this image. Nothing was sent. Review the cloud option.",
+          ? `${label}: draft ready on this device. Review it before applying.`
+          : `${label}: on-device AI could not describe it. Nothing was sent.`,
       );
     } catch (error: unknown) {
-      setStatus(error instanceof Error ? error.message : "Image description failed.");
+      setRowError(staleItem.id, errorText(error, "Image description failed."));
+      setStatus(`${label} could not be described. Details are in its row.`);
     } finally {
       setBusyImageId(null);
     }
   };
 
-  const describeVisibleMissing = async () => {
-    const preparation = prepareOnDeviceImageModel((progress) => {
-      setStatus(`Downloading local model: ${Math.round(progress * 100)}%`);
-    });
+  const describeMissing = async () => {
+    // Must start synchronously in the click handler for Chrome's user-activation requirement.
+    const preparation = prepareOnDeviceImageModel(onDownloadProgress);
     setIsBatching(true);
-    setStatus("Finding visible images without descriptions");
+    setStatus("Finding images without descriptions");
 
     try {
       const page = await getActivePageContext();
       setContext(page);
-      const targets = page.imageAudit.items
-        .filter((item) => item.state === "missing" && isVisible(item, page.viewport))
-        .slice(0, 3);
+      const targets = describableImages(page, descriptions, declined).slice(0, describeBatchSize);
       if (targets.length === 0) {
-        throw new Error("No missing images are visible. Scroll the page and audit again.");
+        setStatus("Every image without a description already has a draft or a decision.");
+        return;
       }
 
-      const screenshot = await captureVisibleTab();
-      let device = await preparation;
+      let device = await awaitDevice(preparation);
       let described = 0;
       let needsConsent = 0;
+      let failed = 0;
       let firstCardId: string | null = null;
-      const failures: string[] = [];
 
-      for (const [index, item] of targets.entries()) {
-        setBusyImageId(item.id);
+      for (const [index, target] of targets.entries()) {
+        const label = `Image ${imageNumber(target)}`;
+        setBusyImageId(target.id);
+        clearRowError(target.id);
         setStatus(
           device.deviceReady
-            ? `On device: image ${index + 1} of ${targets.length}`
-            : `Preparing image ${index + 1} of ${targets.length} for review`,
+            ? `On device: ${label} (${index + 1} of ${targets.length})`
+            : `Preparing ${label} for your review (${index + 1} of ${targets.length})`,
         );
         try {
-          const outcome = await describeOnDevice(page, item, screenshot, device);
+          const { page: fresh, item, screenshot } = await captureImage(target);
+          const outcome = await describeOnDevice(fresh, item, screenshot, device);
           firstCardId ??= outcome === "described" ? `description-${item.id}` : `consent-${item.id}`;
           if (outcome === "described") described += 1;
           else {
@@ -259,20 +362,33 @@ export function useClariwayPanel() {
             }
           }
         } catch (error: unknown) {
-          failures.push(error instanceof Error ? error.message : `Image ${index + 1} failed.`);
+          failed += 1;
+          setRowError(target.id, errorText(error, "This image could not be captured."));
         }
       }
 
-      if (described + needsConsent === 0) {
-        throw new Error(failures[0] ?? "No descriptions were generated.");
-      }
       if (firstCardId) setFocusTargetId(firstCardId);
-      setStatus(summarizeBatch(described, needsConsent, failures.length));
+      setStatus(summarizeBatch(described, needsConsent, failed));
     } catch (error: unknown) {
-      setStatus(error instanceof Error ? error.message : "Batch description failed.");
+      setStatus(errorText(error, "Batch description failed."));
     } finally {
       setBusyImageId(null);
       setIsBatching(false);
+    }
+  };
+
+  const showOnPage = async (target: ImageAuditItem) => {
+    const label = `Image ${imageNumber(target)}`;
+    clearRowError(target.id);
+    try {
+      const { item } = await bringIntoView(target, true);
+      if (item.rect.width < 1 || item.rect.height < 1) {
+        throw new Error("This image is hidden on the page, so there is nothing to show.");
+      }
+      setStatus(`${label} is outlined on the page.`);
+    } catch (error: unknown) {
+      setRowError(target.id, errorText(error, "Could not show this image."));
+      setStatus(`${label} could not be shown. Details are in its row.`);
     }
   };
 
@@ -285,8 +401,10 @@ export function useClariwayPanel() {
       ...current,
       approvedCloudSends: current.approvedCloudSends + 1,
     }));
+    const label = `Image ${imageNumber(item)}`;
     setBusyImageId(item.id);
-    setStatus("Sending the approved crop and page text to the cloud model");
+    clearRowError(item.id);
+    setStatus(`${label}: sending the approved crop and page text to the cloud model`);
 
     try {
       const result = await describeImageInCloud(consent);
@@ -299,9 +417,10 @@ export function useClariwayPanel() {
         };
       });
       setFocusTargetId(`description-${item.id}`);
-      setStatus("Cloud description ready for review");
+      setStatus(`${label}: cloud draft ready. Review it before applying.`);
     } catch (error: unknown) {
-      setStatus(normalizeAIServiceError(error).message);
+      setRowError(item.id, normalizeAIServiceError(error).message);
+      setStatus(`${label}: the cloud request failed. Details are in its row.`);
     } finally {
       setBusyImageId(null);
     }
@@ -311,6 +430,7 @@ export function useClariwayPanel() {
     const entry = descriptions[item.id];
     if (!entry) return;
 
+    // Without a local draft, drop the pending payload entirely; remember only the decision.
     setDescriptions((current) => {
       const { [item.id]: latest, ...rest } = current;
       if (!latest) return current;
@@ -318,8 +438,9 @@ export function useClariwayPanel() {
         ? { ...current, [item.id]: { ...latest, cloudRequest: null } }
         : rest;
     });
+    if (!entry.result) setDeclined((current) => ({ ...current, [item.id]: true }));
     setFocusTargetId(entry.result ? `description-${item.id}` : `describe-${item.id}`);
-    setStatus("Kept on this device. Nothing was sent.");
+    setStatus(`Image ${imageNumber(item)} kept on this device. Nothing was sent.`);
   };
 
   const requestCloudDescription = (item: ImageAuditItem) => {
@@ -332,36 +453,83 @@ export function useClariwayPanel() {
       };
     });
     setFocusTargetId(`consent-${item.id}`);
-    setStatus("Review what would be sent before asking the cloud model.");
+    setStatus(`Image ${imageNumber(item)}: review what would be sent before asking the cloud model.`);
   };
+
+  const restoreAlt = async (item: ImageAuditItem): Promise<PageContext> =>
+    getPageContextFromResponse(
+      await sendExtensionRequest({
+        type: "RESTORE_IMAGE_ALT",
+        imageId: item.id,
+        expectedSource: item.source,
+      }),
+    );
 
   const mutateAlt = async (item: ImageAuditItem, restore: boolean) => {
     const entry = descriptions[item.id];
     if (!entry?.result) return;
+    const label = `Image ${imageNumber(item)}`;
     setBusyImageId(item.id);
-    setStatus(restore ? "Restoring original page markup" : "Applying preview to the current page");
+    clearRowError(item.id);
+    setStatus(restore ? `${label}: restoring the original markup` : `${label}: applying the draft to this page`);
 
     try {
-      const response = await sendExtensionRequest(
-        restore
-          ? { type: "RESTORE_IMAGE_ALT", imageId: item.id, expectedSource: item.source }
-          : {
+      const page = restore
+        ? await restoreAlt(item)
+        : getPageContextFromResponse(
+            await sendExtensionRequest({
               type: "APPLY_IMAGE_ALT",
               imageId: item.id,
               expectedSource: item.source,
               altText: entry.result.altText,
-            },
-      );
-      setContext(getPageContextFromResponse(response));
+            }),
+          );
+      setContext(page);
       setDescriptions((current) => ({
         ...current,
         [item.id]: { ...current[item.id], applied: !restore },
       }));
-      setStatus(restore ? "Original alt text restored" : "Preview fix applied to this page");
+      setStatus(restore ? `${label}: original alt text restored` : `${label}: draft applied to this page`);
     } catch (error: unknown) {
-      setStatus(error instanceof Error ? error.message : "Could not update this image.");
+      setRowError(item.id, errorText(error, "Could not update this image."));
+      setStatus(`${label} could not be updated. Details are in its row.`);
     } finally {
       setBusyImageId(null);
+    }
+  };
+
+  const undoAll = async () => {
+    const appliedIds = Object.entries(descriptions)
+      .filter(([, entry]) => entry.applied)
+      .map(([id]) => id);
+    if (!context || appliedIds.length === 0) return;
+
+    setIsUndoingAll(true);
+    setStatus("Restoring the original markup for every applied draft");
+    let restored = 0;
+    try {
+      for (const id of appliedIds) {
+        const item = context.imageAudit.items.find((candidate) => candidate.id === id);
+        if (!item) continue;
+        try {
+          setContext(await restoreAlt(item));
+          setDescriptions((current) => ({
+            ...current,
+            [id]: { ...current[id], applied: false },
+          }));
+          clearRowError(id);
+          restored += 1;
+        } catch (error: unknown) {
+          setRowError(id, errorText(error, "Could not undo this change."));
+        }
+      }
+      setStatus(
+        restored === appliedIds.length
+          ? `Undid ${restored} applied ${restored === 1 ? "draft" : "drafts"}. The page markup is original again.`
+          : `Undid ${restored} of ${appliedIds.length} drafts. Details are in the remaining rows.`,
+      );
+    } finally {
+      setIsUndoingAll(false);
     }
   };
 
@@ -376,7 +544,7 @@ export function useClariwayPanel() {
       setStatus(activeStatus);
     } catch (error: unknown) {
       setIsSpeaking(false);
-      setStatus(error instanceof Error ? error.message : "Speech could not start.");
+      setStatus(errorText(error, "Speech could not start."));
     }
   };
 
@@ -390,7 +558,7 @@ export function useClariwayPanel() {
       }
       await startSpeech(page.selectedText, "Speaking selected text");
     } catch (error: unknown) {
-      setStatus(error instanceof Error ? error.message : "Unable to read the current selection.");
+      setStatus(errorText(error, "Unable to read the current selection."));
     }
   };
 
@@ -404,7 +572,7 @@ export function useClariwayPanel() {
       }
       await startSpeech(page.mainText, "Speaking the current page");
     } catch (error: unknown) {
-      setStatus(error instanceof Error ? error.message : "Unable to read the current page.");
+      setStatus(errorText(error, "Unable to read the current page."));
     }
   };
 
@@ -422,7 +590,7 @@ export function useClariwayPanel() {
       setIsSpeaking(false);
       setStatus("Speech stopped");
     } catch (error: unknown) {
-      setStatus(error instanceof Error ? error.message : "Speech could not be stopped.");
+      setStatus(errorText(error, "Speech could not be stopped."));
     }
   };
 
@@ -447,7 +615,7 @@ export function useClariwayPanel() {
       setReadingProfile(parsed.data);
       setStatus(reset ? "Original page presentation restored" : "Reading comfort applied on this device");
     } catch (error: unknown) {
-      setStatus(error instanceof Error ? error.message : "Unable to update reading comfort.");
+      setStatus(errorText(error, "Unable to update reading comfort."));
     }
   };
 
@@ -455,18 +623,15 @@ export function useClariwayPanel() {
     setIsProbing(true);
     setStatus(preference === "on-device" ? "Preparing the on-device model" : "Requesting cloud inference");
     try {
-      const result = await runTextProbe(preference, (progress) => {
-        setStatus(`Downloading local model: ${Math.round(progress * 100)}%`);
-      });
+      const result = await runTextProbe(preference, onDownloadProgress);
       const source = result.source === "on_device" ? "on device" : "in the cloud";
+      if (result.source === "on_device") setDeviceStatus("available");
       setStatus(`Firebase AI Logic verified ${source}: ${result.text}`);
     } catch (error: unknown) {
       setStatus(
         preference === "in-cloud"
           ? normalizeAIServiceError(error).message
-          : error instanceof Error
-            ? error.message
-            : "The on-device model could not start.",
+          : errorText(error, "The on-device model could not start."),
       );
     } finally {
       setIsProbing(false);
@@ -477,6 +642,7 @@ export function useClariwayPanel() {
     state: {
       context,
       status,
+      deviceStatus,
       voices,
       voiceName,
       isSpeaking,
@@ -485,18 +651,22 @@ export function useClariwayPanel() {
       busyImageId,
       isBatching,
       descriptions,
+      declined,
+      rowErrors,
       readingProfile,
       routingActivity,
-      isBusy: isProbing || isInspecting || isBatching || busyImageId !== null,
+      isBusy: isProbing || isInspecting || isBatching || isUndoingAll || busyImageId !== null,
     },
     actions: {
       inspectPage,
-      describeVisibleMissing,
+      describeMissing,
       describeOne,
+      showOnPage,
       sendToCloud,
       declineCloud,
       requestCloudDescription,
       mutateAlt,
+      undoAll,
       updateReadingProfile,
       speakSelection,
       speakPage,

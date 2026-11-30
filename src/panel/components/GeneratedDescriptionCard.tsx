@@ -2,57 +2,30 @@ import type { ImageDescriptionResult } from "../../firebase/ai";
 
 interface GeneratedDescriptionCardProps {
   id: string;
-  imageDataUrl: string;
+  imageNumber: number;
   result: ImageDescriptionResult;
   applied: boolean;
-  isBusy: boolean;
-  onToggleApply: () => void;
-  onRequestCloud: () => void;
 }
 
-const sourceLabel = (source: ImageDescriptionResult["source"]): string => {
-  if (source === "on_device") return "On device";
-  if (source === "in_cloud") return "Cloud · Gemini";
-  return "Unknown source";
+const sourcePhrase = (source: ImageDescriptionResult["source"]): string => {
+  if (source === "on_device") return "drafted on this device";
+  if (source === "in_cloud") return "drafted in the cloud";
+  return "drafted";
 };
 
+/** The generated alt text, framed. Focus lands here after a description completes. */
 export function GeneratedDescriptionCard({
   id,
-  imageDataUrl,
+  imageNumber,
   result,
   applied,
-  isBusy,
-  onToggleApply,
-  onRequestCloud,
 }: GeneratedDescriptionCardProps) {
   return (
-    <div className="generated-description">
-      <img src={imageDataUrl} alt="Image crop described by Clariway" />
-      <div>
-        <span className="source-badge" data-source={result.source}>
-          {sourceLabel(result.source)}
-        </span>
-        <p id={`description-${id}`} tabIndex={-1}>{result.altText}</p>
-        <small>{result.explanation}</small>
-      </div>
-      <button
-        type="button"
-        className="small-button"
-        disabled={isBusy}
-        onClick={onToggleApply}
-      >
-        {applied ? "Undo preview fix" : "Apply preview fix"}
-      </button>
-      {result.source === "on_device" && !applied && (
-        <button
-          type="button"
-          className="small-button secondary"
-          disabled={isBusy}
-          onClick={onRequestCloud}
-        >
-          Ask the cloud model instead
-        </button>
-      )}
-    </div>
+    <p className="draft" id={`description-${id}`} tabIndex={-1} data-source={result.source}>
+      <span className="visually-hidden">
+        Image {imageNumber}, {applied ? "applied to the page" : sourcePhrase(result.source)}:{" "}
+      </span>
+      {result.altText}
+    </p>
   );
 }

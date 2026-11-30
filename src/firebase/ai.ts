@@ -8,6 +8,7 @@ import {
   type AI,
   type GenerativeModel,
   type InferenceSource,
+  type LanguageModelCreateOptions,
   type Part,
 } from "@firebase/ai";
 import {
@@ -81,19 +82,44 @@ const getFirebaseAI = (preference: InferencePreference): AI => {
 let onDeviceImageModel: GenerativeModel | undefined;
 let cloudImageModel: GenerativeModel | undefined;
 
+const onDeviceCreateOptions: LanguageModelCreateOptions = {
+  expectedInputs: [
+    { type: "text", languages: ["en"] },
+    { type: "image" },
+  ],
+  expectedOutputs: [{ type: "text", languages: ["en"] }],
+};
+
+export type OnDeviceAvailability = "available" | "downloadable" | "downloading" | "unavailable";
+
+/** Read-only status for the panel header. Never starts a model download. */
+export const getOnDeviceAvailability = async (): Promise<OnDeviceAvailability> => {
+  const languageModel = (
+    globalThis as {
+      LanguageModel?: { availability?: (options: LanguageModelCreateOptions) => Promise<string> };
+    }
+  ).LanguageModel;
+  if (!languageModel?.availability) return "unavailable";
+
+  try {
+    const availability = await languageModel.availability(onDeviceCreateOptions);
+    return availability === "available" ||
+      availability === "downloadable" ||
+      availability === "downloading"
+      ? availability
+      : "unavailable";
+  } catch {
+    return "unavailable";
+  }
+};
+
 /** Image descriptions on this device only. */
 const getOnDeviceImageModel = (): GenerativeModel => {
   assertOnDeviceRuntime();
   onDeviceImageModel ??= getGenerativeModel(getFirebaseAI("on-device"), {
     mode: InferenceMode.ONLY_ON_DEVICE,
     onDeviceParams: {
-      createOptions: {
-        expectedInputs: [
-          { type: "text", languages: ["en"] },
-          { type: "image" },
-        ],
-        expectedOutputs: [{ type: "text", languages: ["en"] }],
-      },
+      createOptions: onDeviceCreateOptions,
       promptOptions: {
         responseConstraint: JSON.parse(JSON.stringify(altTextResponseSchema)) as object,
       },

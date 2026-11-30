@@ -6,6 +6,8 @@ export const imageAuditItemSchema = z.object({
   alt: z.string(),
   state: z.enum(["described", "missing", "ignored"]),
   nearbyText: z.string(),
+  /** Nearest preceding heading, shown as a short "Near …" label. Never sent to the model. */
+  heading: z.string(),
   isInteractive: z.boolean(),
   width: z.number().int().nonnegative(),
   height: z.number().int().nonnegative(),
@@ -93,6 +95,14 @@ const restoreImageAltRequestSchema = z.object({
   expectedSource: z.string().min(1),
 });
 
+/** Scrolls an audited image to the middle of the viewport, optionally outlining it. */
+const focusImageRequestSchema = z.object({
+  type: z.literal("FOCUS_IMAGE"),
+  imageId: z.string().regex(/^image-\d+$/u),
+  expectedSource: z.string().min(1),
+  highlight: z.boolean(),
+});
+
 export type PageContext = z.infer<typeof pageContextSchema>;
 export type ImageAuditItem = z.infer<typeof imageAuditItemSchema>;
 export type MediaAuditItem = z.infer<typeof mediaAuditItemSchema>;
@@ -109,6 +119,7 @@ export const extensionRequestSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("CAPTURE_VISIBLE_TAB") }),
   applyImageAltRequestSchema,
   restoreImageAltRequestSchema,
+  focusImageRequestSchema,
   z.object({ type: z.literal("APPLY_READING_PROFILE") }).merge(readingProfileSchema),
   z.object({ type: z.literal("RESET_READING_PROFILE") }),
   z.object({ type: z.literal("OPEN_SIDE_PANEL") }),
@@ -120,6 +131,7 @@ export const contentRequestSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("GET_PAGE_CONTEXT") }),
   applyImageAltRequestSchema,
   restoreImageAltRequestSchema,
+  focusImageRequestSchema,
   z.object({ type: z.literal("APPLY_READING_PROFILE") }).merge(readingProfileSchema),
   z.object({ type: z.literal("RESET_READING_PROFILE") }),
 ]);

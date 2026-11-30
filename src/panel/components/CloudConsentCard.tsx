@@ -1,18 +1,24 @@
 import { buildAltTextContext, type ImageDescriptionInput } from "../../core/alt-text";
 import type { CloudRequest } from "../types";
 
-const consentTitles: Record<CloudRequest["reason"], string> = {
-  "device-unavailable": "On-device AI is not available",
-  "device-failed": "On-device AI could not describe this image",
-  "second-opinion": "Ask the cloud model for another description?",
+const reasonText: Record<CloudRequest["reason"], string> = {
+  "device-unavailable": "Gemini Nano is not available on this device.",
+  "device-failed": "Gemini Nano could not describe this image.",
+  "second-opinion": "A larger cloud model may write a more detailed description.",
 };
+
+const shorten = (value: string, limit: number): string =>
+  value.length <= limit ? value : `${value.slice(0, limit - 1)}…`;
+
+const joinWithAnd = (parts: string[]): string =>
+  parts.length <= 1 ? parts.join("") : `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}`;
 
 interface CloudConsentCardProps {
   id: string;
+  imageNumber: number;
   input: ImageDescriptionInput;
   request: CloudRequest;
   hasLocalResult: boolean;
-  localDescription?: string;
   isBusy: boolean;
   isSending: boolean;
   onSend: () => void;
@@ -21,57 +27,62 @@ interface CloudConsentCardProps {
 
 export function CloudConsentCard({
   id,
+  imageNumber,
   input,
   request,
   hasLocalResult,
-  localDescription,
   isBusy,
   isSending,
   onSend,
   onDecline,
 }: CloudConsentCardProps) {
   const context = buildAltTextContext(input.page, input.image);
-  const sentText = [
+
+  // Name every field that leaves the device; the details list shows exact values.
+  const sentParts = ["this crop"];
+  if (context.pageTitle) sentParts.push(`the page title “${shorten(context.pageTitle, 40)}”`);
+  if (context.pageDescription) sentParts.push("the page description");
+  if (context.nearbyText) sentParts.push("nearby text");
+  sentParts.push("the image's size and link status");
+
+  const sentFields = [
     { label: "Page title", value: context.pageTitle || "(empty)" },
     { label: "Page description", value: context.pageDescription || "(empty)" },
     { label: "Nearby text", value: context.nearbyText || "(empty)" },
-    { label: "Image dimensions", value: context.intrinsicSize },
-    { label: "Interactive element", value: context.interactive ? "Yes" : "No" },
+    { label: "Image size", value: context.intrinsicSize },
+    { label: "Link or button", value: context.interactive ? "Yes" : "No" },
   ];
 
   return (
     <div
-      className="cloud-consent"
+      className="consent"
       id={`consent-${id}`}
       tabIndex={-1}
       role="group"
       aria-labelledby={`consent-title-${id}`}
     >
-      <img src={input.imageDataUrl} alt="Preview of the exact image crop" />
-      <div>
-        <strong id={`consent-title-${id}`}>{consentTitles[request.reason]}</strong>
-        {request.detail && <small>{request.detail}</small>}
-        {localDescription && (
-          <p className="local-result">
-            Current on-device description (not included in the cloud request): {localDescription}
-          </p>
-        )}
-        <p>
-          Nothing has been sent. If you continue, this crop and the exact fields below go to
-          Google Gemini through Firebase AI Logic.
-        </p>
-        <details>
-          <summary>Review data sent with the image</summary>
-          <dl>
-            {sentText.map((field) => (
-              <div key={field.label}>
-                <dt>{field.label}</dt>
-                <dd>{field.value}</dd>
-              </div>
-            ))}
-          </dl>
-        </details>
-      </div>
+      <p className="consent-question" id={`consent-title-${id}`}>
+        <span className="visually-hidden">Image {imageNumber}: </span>
+        Send to Gemini in the cloud?
+      </p>
+      <p>
+        Only {joinWithAnd(sentParts)} will be sent. Nothing has been sent yet.
+      </p>
+      <p className="consent-reason">{reasonText[request.reason]}</p>
+      <details className="consent-details">
+        <summary>Show exactly what's sent</summary>
+        <img src={input.imageDataUrl} alt="The exact image crop that would be sent" />
+        <dl>
+          {sentFields.map((field) => (
+            <div key={field.label}>
+              <dt>{field.label}</dt>
+              <dd>{field.value}</dd>
+            </div>
+          ))}
+        </dl>
+        {hasLocalResult && <p className="consent-note">Your on-device draft is not included.</p>}
+        {request.detail && <p className="consent-note">Technical reason: {request.detail}</p>}
+      </details>
       <div className="consent-actions">
         <button
           type="button"
@@ -79,7 +90,7 @@ export function CloudConsentCard({
           disabled={isBusy}
           onClick={onSend}
         >
-          {isSending ? "Sending…" : "Send to cloud"}
+          {isSending ? "Sending…" : "Send this image"}
         </button>
         <button
           type="button"
@@ -87,7 +98,7 @@ export function CloudConsentCard({
           disabled={isBusy}
           onClick={onDecline}
         >
-          {hasLocalResult ? "Keep on-device result" : "Don't send"}
+          Keep on device
         </button>
       </div>
     </div>

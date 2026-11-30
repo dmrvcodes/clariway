@@ -31,8 +31,11 @@ schema before it reaches the UI or DOM.
   token exchange and Firebase traffic on the local path.
 - Cloud inference accepts only a frozen `CloudConsent` containing the crop and
   bounded fields shown to the user.
-- A cloud request starts only from **Send to cloud**. Declining removes the
-  pending payload from React state.
+- A cloud request starts only from **Send this image**. **Keep on device**
+  removes the pending payload from React state; only the decision is kept.
+- Before each capture the content script centers the image in the tab, so no
+  crop is taken of an image the user cannot see. **Show on page** outlines the
+  image and restores its exact inline outline styles afterwards.
 - Reading comfort is implemented with a dedicated style element and data
   attributes; reset removes only Clariway-owned state.
 - Preview `alt` mutation records whether the original attribute existed and

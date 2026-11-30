@@ -62,6 +62,7 @@ const backgroundPageContext = {
         alt: "",
         state: "missing",
         nearbyText: "A product image",
+        heading: "Featured product",
         isInteractive: false,
         width: 640,
         height: 480,
@@ -236,6 +237,32 @@ assert.deepEqual(readingProfileResponse, {
   data: { textScale: 150, highContrast: true },
 });
 
+// "Show on page" and pre-capture centering are forwarded to the content script.
+const focusResponse = await new Promise((resolve) => {
+  const keepsChannelOpen = backgroundListeners[0](
+    {
+      type: "FOCUS_IMAGE",
+      imageId: "image-1",
+      expectedSource: "https://example.test/missing.png",
+      highlight: true,
+    },
+    {
+      id: "clariway-test-extension",
+      url: "chrome-extension://clariway-test-extension/panel.html",
+    },
+    resolve,
+  );
+  assert.equal(keepsChannelOpen, true);
+});
+assert.equal(focusResponse.ok, true, JSON.stringify(focusResponse));
+assert.equal(focusResponse.data.imageAudit.items[0].heading, "Featured product");
+assert.deepEqual(forwardedContentRequests.at(-1), {
+  type: "FOCUS_IMAGE",
+  imageId: "image-1",
+  expectedSource: "https://example.test/missing.png",
+  highlight: true,
+});
+
 if (previousChrome === undefined) {
   delete globalThis.chrome;
 } else {
@@ -357,6 +384,56 @@ assert.deepEqual(
   Object.keys(response.data.imageAudit.items[0].rect).sort(),
   ["height", "width", "x", "y"],
 );
+// The "Near …" label uses the nearest preceding heading, not surrounding text.
+assert.equal(
+  response.data.imageAudit.items.find((item) => item.id === "image-2").heading,
+  "Winter jacket",
+);
+
+// FOCUS_IMAGE centers the image, outlines it, and later restores inline styles exactly.
+const focusTarget = window.document.querySelector('img[src="missing.jpg"]');
+focusTarget.style.setProperty("outline", "1px dotted red");
+const authorOutline = focusTarget.style.getPropertyValue("outline");
+const scrollCalls = [];
+focusTarget.scrollIntoView = (options) => scrollCalls.push(options);
+const focusContentResponse = await new Promise((resolve) => {
+  const keepsChannelOpen = listeners[0](
+    {
+      type: "FOCUS_IMAGE",
+      imageId: "image-2",
+      expectedSource: "https://example.test/products/missing.jpg",
+      highlight: true,
+    },
+    {},
+    resolve,
+  );
+  assert.equal(keepsChannelOpen, true);
+});
+assert.equal(focusContentResponse.ok, true, JSON.stringify(focusContentResponse));
+// The options object comes from the content script's VM realm; compare its JSON.
+assert.deepEqual(JSON.parse(JSON.stringify(scrollCalls)), [
+  { block: "center", inline: "center", behavior: "instant" },
+]);
+assert.equal(focusTarget.style.getPropertyPriority("outline"), "important");
+await new Promise((resolve) => setTimeout(resolve, 2_700));
+assert.equal(focusTarget.style.getPropertyValue("outline"), authorOutline);
+assert.equal(focusTarget.style.getPropertyPriority("outline"), "");
+assert.equal(focusTarget.style.getPropertyValue("outline-offset"), "");
+focusTarget.style.removeProperty("outline");
+
+const missingFocusResponse = await new Promise((resolve) => {
+  listeners[0](
+    {
+      type: "FOCUS_IMAGE",
+      imageId: "image-2",
+      expectedSource: "https://example.test/products/replaced.jpg",
+      highlight: false,
+    },
+    {},
+    resolve,
+  );
+});
+assert.equal(missingFocusResponse.ok, false);
 
 let applyContentResponse;
 listeners[0](
@@ -579,7 +656,12 @@ const accessibilityToolsSource = await readFile(
   "src/panel/components/AdditionalAccessibilityTools.tsx",
   "utf8",
 );
-assert.match(accessibilityToolsSource, /Cloud consent given/);
+// Secondary tools and diagnostics live under one "More tools" item; the
+// routing summary is the panel's bottom line.
+assert.match(accessibilityToolsSource, /More tools: captions, read aloud, reading comfort/);
+assert.match(accessibilityToolsSource, /Developer diagnostics/);
+assert.match(panelSource, /sent to cloud/);
+assert.match(panelSource, /routingActivity\.onDeviceResults/);
 assert.match(panelControllerSource, /approvedCloudSends: current\.approvedCloudSends \+ 1/);
 assert.ok(
   panelControllerSource.indexOf("approvedCloudSends: current.approvedCloudSends + 1") >
